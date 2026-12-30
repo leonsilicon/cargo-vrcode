@@ -44,7 +44,7 @@
 </tspan>
     <tspan x="10px" y="262px"><tspan>    -Z codegen-backend             Enable the `codegen-backend` option in profiles in .cargo/config.toml file</tspan>
 </tspan>
-    <tspan x="10px" y="280px"><tspan>    -Z critical-path              Start the units first that the rest of the build waits for longest, by the times of earlier builds</tspan>
+    <tspan x="10px" y="280px"><tspan>    -Z critical-path               Start the units first that the rest of the build waits for longest, by the times of earlier builds</tspan>
 </tspan>
     <tspan x="10px" y="298px"><tspan>    -Z direct-minimal-versions     Resolve minimal dependency versions instead of maximum (direct dependencies only)</tspan>
 </tspan>
@@ -92,7 +92,7 @@
 </tspan>
     <tspan x="10px" y="694px"><tspan>    -Z root-dir                    Set the root directory relative to which paths are printed (defaults to workspace root)</tspan>
 </tspan>
-    <tspan x="10px" y="712px"><tspan>    -Z rust-deps-only             Do not build the cdylib and staticlib of dependencies that are Rust libraries, too</tspan>
+    <tspan x="10px" y="712px"><tspan>    -Z rust-deps-only              Do not build the cdylib and staticlib of dependencies that are Rust libraries, too</tspan>
 </tspan>
     <tspan x="10px" y="730px"><tspan>    -Z rustc-unicode               Enable `rustc`'s unicode error format in Cargo's error messages</tspan>
 </tspan>
@@ -110,7 +110,7 @@
 </tspan>
     <tspan x="10px" y="856px"><tspan>    -Z section-timings             Enable support for extended compilation sections in --timings output</tspan>
 </tspan>
-    <tspan x="10px" y="874px"><tspan>    -Z stable-workspace-ids       Keep the metadata hash of a workspace member when only other members change</tspan>
+    <tspan x="10px" y="874px"><tspan>    -Z stable-workspace-ids        Keep the metadata hash of a workspace member when only other members change</tspan>
 </tspan>
     <tspan x="10px" y="892px"><tspan>    -Z target-applies-to-host      Enable the `target-applies-to-host` key in the .cargo/config.toml file</tspan>
 </tspan>
