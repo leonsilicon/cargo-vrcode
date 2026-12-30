@@ -145,6 +145,39 @@ impl<N: Hash + Eq + Clone, E: Eq + Hash + Clone, V> DependencyQueue<N, E, V> {
         }
     }
 
+    /// To be called after `queue_finished`, whose priority then only decides between equal paths:
+    /// the node comes first from which the longest path leads to the end. `time` says how long a
+    /// node takes to produce something, `whole` stands for all of it.
+    pub fn prefer_longest_path(&mut self, time: impl Fn(&N, &E) -> usize, whole: &E) {
+        fn path<N: Hash + Eq + Clone, E: Hash + Eq>(
+            node: &N,
+            map: &HashMap<N, HashMap<E, HashSet<N>>>,
+            time: &impl Fn(&N, &E) -> usize,
+            whole: &E,
+            done: &mut HashMap<N, usize>,
+        ) -> usize {
+            if let Some(&known) = done.get(node) {
+                return known;
+            }
+            let mut longest = time(node, whole);
+            for (edge, dependents) in map.get(node).into_iter().flatten() {
+                for dependent in dependents {
+                    let rest = path(dependent, map, time, whole, done);
+                    longest = longest.max(time(node, edge) + rest);
+                }
+            }
+            done.insert(node.clone(), longest);
+            longest
+        }
+        let mut done = HashMap::default();
+        for node in self.dep_map.keys() {
+            path(node, &self.reverse_dep_map, &time, whole, &mut done);
+        }
+        for (node, priority) in &mut self.priority {
+            *priority = (done[node].min(usize::MAX >> 20) << 20) + (*priority).min((1 << 20) - 1);
+        }
+    }
+
     /// Dequeues a package that is ready to be built.
     ///
     /// A package is ready to be built when it has 0 un-built dependencies. If
@@ -200,6 +233,42 @@ impl<N: Hash + Eq + Clone, E: Eq + Hash + Clone, V> DependencyQueue<N, E, V> {
 #[cfg(test)]
 mod test {
     use super::DependencyQueue;
+
+    #[test]
+    fn longest_path_first() {
+        let mut q = DependencyQueue::new();
+
+        // 1 has more dependents, but the build has to wait longer for 5, and 6 only needs the
+        // first part of 1.
+        q.queue(1, (), vec![], 100);
+        q.queue(2, (), vec![(1, "start")], 100);
+        q.queue(3, (), vec![(1, "start")], 100);
+        q.queue(4, (), vec![(2, "all"), (3, "all"), (5, "all")], 100);
+        q.queue(5, (), vec![], 100);
+        q.queue(6, (), vec![(1, "start")], 100);
+        q.queue_finished();
+        let time = |node: &i32, edge: &&str| match (*node, *edge) {
+            (5, _) => 50,
+            (1, "start") => 10,
+            (1, _) => 45,
+            _ => 5,
+        };
+        q.prefer_longest_path(time, &"all");
+
+        let mut order = Vec::new();
+        while let Some((node, (), _)) = q.dequeue() {
+            order.push(node);
+            q.finish(&node, &"start");
+            q.finish(&node, &"all");
+        }
+        // 5: 50 + 5. 1: 45 alone, 10 + 5 + 5 by the longest path behind it. 2 and 3: 5 + 5.
+        // 4 and 6: 5.
+        assert_eq!(order[..2], [5, 1]);
+        assert_eq!(order.len(), 6);
+        let place = |node| order.iter().position(|n| *n == node);
+        assert!(place(2) < place(6));
+        assert!(place(3) < place(6));
+    }
 
     #[test]
     fn deep_first_equal_cost() {

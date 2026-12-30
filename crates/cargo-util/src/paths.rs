@@ -610,6 +610,16 @@ pub fn link_or_copy(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> Result<()> 
     _link_or_copy(src, dst)
 }
 
+/// When its last name is gone, the kernel gives the blocks and the cached pages of a file back:
+/// 10 ms for a program of 500 MB. As long as it is open, that waits until it is closed, which
+/// another thread can do.
+#[cfg(unix)]
+fn last_name_of_large_file(path: &Path, metadata: &fs::Metadata) -> Option<File> {
+    use std::os::unix::fs::MetadataExt;
+    let large = metadata.is_file() && metadata.nlink() == 1 && metadata.len() > 10_000_000;
+    large.then(|| File::open(path).ok()).flatten()
+}
+
 fn _link_or_copy(src: &Path, dst: &Path) -> Result<()> {
     tracing::debug!("linking {} to {}", src.display(), dst.display());
     if same_file::is_same_file(src, dst).unwrap_or(false) {
@@ -620,8 +630,17 @@ fn _link_or_copy(src: &Path, dst: &Path) -> Result<()> {
     // dst.exists() will return false. This is problematic, as we still need to
     // unlink dst in this case. symlink_metadata(dst).is_ok() will tell us
     // whether dst exists *without* following symlinks, which is what we want.
-    if fs::symlink_metadata(dst).is_ok() {
+    if let Ok(metadata) = fs::symlink_metadata(dst) {
+        #[cfg(unix)]
+        let last = last_name_of_large_file(dst, &metadata);
         remove_file(&dst)?;
+        #[cfg(unix)]
+        if let Some(file) = last {
+            // If there can be no thread, the file is closed here.
+            let _ = std::thread::Builder::new().spawn(move || drop(file));
+        }
+        #[cfg(not(unix))]
+        let _ = metadata;
     }
 
     let link_result = if src.is_dir() {
@@ -887,9 +906,34 @@ fn exclude_from_time_machine_and_cloud_sync(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::join_paths;
+    use super::link_or_copy;
     use super::normalize_path;
     use super::write;
     use super::write_atomic;
+
+    #[test]
+    fn link_or_copy_replaces_small_and_large_files() {
+        let tmpdir = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmpdir.path().join("src"), tmpdir.path().join("dst"));
+        std::fs::write(&src, "new").unwrap();
+        for size in [1, 10_000_001] {
+            // Another name keeps the old file, so only the last one is large and gone.
+            for other_name in [false, true] {
+                let _ = std::fs::remove_file(&dst);
+                std::fs::write(&dst, vec![b'x'; size]).unwrap();
+                let other = tmpdir.path().join("other");
+                if other_name {
+                    std::fs::hard_link(&dst, &other).unwrap();
+                }
+                link_or_copy(&src, &dst).unwrap();
+                assert_eq!(std::fs::read(&dst).unwrap(), b"new");
+                if other_name {
+                    assert_eq!(std::fs::metadata(&other).unwrap().len(), size as u64);
+                    std::fs::remove_file(&other).unwrap();
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_normalize_path() {

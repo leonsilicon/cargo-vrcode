@@ -63,12 +63,10 @@
 //! sum of the cost of each dependencies of each node, including transitively.
 //! The sum of dependency cost turns out to be the cost of each given node.
 //!
-//! At the time being, the cost is just passed as a fixed placeholder in
-//! [`JobQueue::enqueue`]. In the future, we could explore more possibilities
-//! around it. For instance, we start persisting timing information for each
-//! build somewhere. For a subsequent build, we can look into the historical
-//! data and perform a PGO-like optimization to prioritize jobs, making a build
-//! fully pipelined.
+//! The cost is just passed as a fixed placeholder in [`JobQueue::enqueue`].
+//!
+//! With `-Zcritical-path`, the longest path to the end of the build decides
+//! instead, with the times that [`UnitTimes`] keeps from earlier builds.
 //!
 //! ## Message queue
 //!
@@ -112,6 +110,7 @@
 
 mod job;
 mod job_state;
+mod unit_times;
 
 use crate::util::data_structures::{HashMap, HashSet};
 use std::cell::RefCell;
@@ -130,6 +129,7 @@ use tracing::{debug, trace};
 pub use self::job::Freshness::{self, Dirty, Fresh};
 pub use self::job::{Job, Work};
 pub use self::job_state::JobState;
+use self::unit_times::UnitTimes;
 use super::BuildContext;
 use super::BuildRunner;
 use super::CompileMode;
@@ -162,6 +162,7 @@ pub struct JobQueue<'gctx> {
     queue: DependencyQueue<Unit, Artifact, Job>,
     counts: HashMap<PackageId, usize>,
     timings: Timings<'gctx>,
+    times: UnitTimes,
 }
 
 /// This structure is backed by the `DependencyQueue` type and manages the
@@ -188,6 +189,7 @@ struct DrainState<'gctx> {
     progress: Progress<'gctx>,
     next_id: u32,
     timings: Timings<'gctx>,
+    times: UnitTimes,
 
     /// Map from unit index to unit, for looking up dependency information.
     index_to_unit: HashMap<UnitIndex, Unit>,
@@ -398,6 +400,7 @@ impl<'gctx> JobQueue<'gctx> {
             queue: DependencyQueue::new(),
             counts: HashMap::default(),
             timings: Timings::new(bcx),
+            times: UnitTimes::new(bcx),
         }
     }
 
@@ -471,10 +474,9 @@ impl<'gctx> JobQueue<'gctx> {
             }
         }
 
-        // For now we use a fixed placeholder value for the cost of each unit, but
-        // in the future this could be used to allow users to provide hints about
-        // relative expected costs of units, or this could be automatically set in
-        // a smarter way using timing data from a previous compilation.
+        // A fixed placeholder for the cost of each unit: without `-Zcritical-path`,
+        // what the most units depend on comes first.
+        self.times.add(unit, job.freshness());
         self.queue.queue(unit.clone(), job, queue_deps, 100);
         *self.counts.entry(unit.pkg.package_id()).or_insert(0) += 1;
         Ok(())
@@ -488,6 +490,13 @@ impl<'gctx> JobQueue<'gctx> {
     #[tracing::instrument(skip_all)]
     pub fn execute(mut self, build_runner: &mut BuildRunner<'_, '_>) -> CargoResult<()> {
         self.queue.queue_finished();
+        if self.times.enabled() {
+            let times = &self.times;
+            self.queue.prefer_longest_path(
+                |unit, artifact| times.expected(unit, artifact),
+                &Artifact::All,
+            );
+        }
 
         let progress =
             Progress::with_style("Building", ProgressStyle::Ratio, build_runner.bcx.gctx);
@@ -509,6 +518,7 @@ impl<'gctx> JobQueue<'gctx> {
             progress,
             next_id: 0,
             timings: self.timings,
+            times: self.times,
             index_to_unit: build_runner
                 .bcx
                 .unit_to_index
@@ -624,6 +634,7 @@ impl<'gctx> DrainState<'gctx> {
                     .gctx
                     .shell()
                     .verbose(|c| c.status("Running", &cmd))?;
+                self.times.start(id, &self.active[&id]);
                 self.timings
                     .unit_start(build_runner, id, self.active[&id].clone());
             }
@@ -846,6 +857,7 @@ impl<'gctx> DrainState<'gctx> {
             }
         }
         self.progress.clear();
+        self.times.save();
 
         let mut global_stats = GlobalDiagnosticStats::new();
         drop(unused_dependencies::lint_build_results(
@@ -1201,6 +1213,7 @@ impl<'gctx> DrainState<'gctx> {
                 unit.show_warnings(build_runner.bcx.gctx),
             )?;
         }
+        self.times.finish(id, artifact);
         let unblocked = self.queue.finish(unit, &artifact);
         match artifact {
             Artifact::All => self.timings.unit_finished(build_runner, id, unblocked),

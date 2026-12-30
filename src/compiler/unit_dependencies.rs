@@ -930,9 +930,19 @@ fn new_unit_dep_with_profile(
         _ => None,
     };
     let features = state.activated_features(pkg.package_id(), features_for);
+    // Nobody sees the C library of a crate from a registry or a repository that is only a
+    // dependency. Without it, the crates above can start when its metadata is there. If the
+    // package is also requested with `-p`, that is another unit, which has all crate types.
+    let is_local = pkg.package_id().source_id().is_path() || state.is_std;
+    let rust_library = (mode == CompileMode::Build
+        && artifact.is_none()
+        && !is_local
+        && opt_in::rust_deps_only(state.gctx))
+    .then(|| target.without_c_libraries())
+    .flatten();
     let unit = state.interner.intern(
         pkg,
-        target,
+        rust_library.as_ref().unwrap_or(target),
         profile,
         kind,
         mode,

@@ -3,9 +3,7 @@
 
 use crate::util::data_structures::HashSet;
 use cargo_util::paths::normalize_path;
-use std::collections::BTreeSet;
-use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::{BuildRunner, FileFlavor, Unit, fingerprint};
 use crate::util::{CargoResult, internal};
@@ -33,6 +31,24 @@ fn render_filename<P: AsRef<Path>>(path: P, basedir: Option<&str>) -> CargoResul
     }
 }
 
+/// Bytes in the same order as the paths. To compare paths takes much longer: component by
+/// component, and those here have long beginnings in common.
+fn sort_key(path: &Path) -> Vec<u8> {
+    let mut key = Vec::with_capacity(path.as_os_str().len() + 16);
+    for component in path.components() {
+        key.push(match component {
+            Component::Prefix(_) => 1,
+            Component::RootDir => 2,
+            Component::CurDir => 3,
+            Component::ParentDir => 4,
+            Component::Normal(_) => 5,
+        });
+        key.extend(component.as_os_str().as_encoded_bytes());
+        key.push(0);
+    }
+    key
+}
+
 /// Collects all dependencies of the `unit` for the output dep info file.
 ///
 /// Dependencies will be stored in `deps`, including:
@@ -43,7 +59,7 @@ fn render_filename<P: AsRef<Path>>(path: P, basedir: Option<&str>) -> CargoResul
 ///
 /// [fingerprint dep-info]: super::fingerprint#fingerprint-dep-info-files
 fn add_deps_for_unit(
-    deps: &mut BTreeSet<PathBuf>,
+    deps: &mut HashSet<PathBuf>,
     build_runner: &mut BuildRunner<'_, '_>,
     unit: &Unit,
     visited: &mut HashSet<Unit>,
@@ -132,7 +148,7 @@ fn add_deps_for_unit(
 /// [`fingerprint`]: super::fingerprint#dep-info-files
 pub fn output_depinfo(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<()> {
     let bcx = build_runner.bcx;
-    let mut deps = BTreeSet::new();
+    let mut deps = HashSet::default();
     let mut visited = HashSet::default();
     let success = add_deps_for_unit(&mut deps, build_runner, unit, &mut visited).is_ok();
     let basedir_string;
@@ -148,6 +164,8 @@ pub fn output_depinfo(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> Ca
         }
         None => None,
     };
+    let mut deps = Vec::from_iter(deps);
+    deps.sort_by_cached_key(|path| sort_key(path));
     let deps = deps
         .iter()
         .map(|f| render_filename(f, basedir))
@@ -162,28 +180,17 @@ pub fn output_depinfo(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> Ca
         if let Some(ref link_dst) = output.hardlink {
             let output_path = link_dst.with_extension("d");
             if success {
-                let target_fn = render_filename(link_dst, basedir)?;
+                let mut content = render_filename(link_dst, basedir)?;
+                content.push(':');
+                for dep in &deps {
+                    content.push(' ');
+                    content.push_str(dep);
+                }
+                content.push('\n');
 
                 // If nothing changed don't recreate the file which could alter
                 // its mtime
-                if let Ok(previous) = fingerprint::parse_rustc_dep_info(&output_path) {
-                    if previous
-                        .files
-                        .iter()
-                        .map(|(path, _checksum)| path)
-                        .eq(deps.iter().map(Path::new))
-                    {
-                        continue;
-                    }
-                }
-
-                // Otherwise write it all out
-                let mut outfile = BufWriter::new(paths::create(output_path)?);
-                write!(outfile, "{}:", target_fn)?;
-                for dep in &deps {
-                    write!(outfile, " {}", dep)?;
-                }
-                writeln!(outfile)?;
+                paths::write_if_changed(output_path, content)?;
 
             // dep-info generation failed, so delete output file. This will
             // usually cause the build system to always rerun the build
@@ -194,4 +201,31 @@ pub fn output_depinfo(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> Ca
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_sort_like_paths() {
+        let names = [
+            "a", "b", "ab", "a.b", "a-b", "a b", "A", "é", "..", ".", "", "a0",
+        ];
+        let mut paths = Vec::new();
+        for root in ["", "/"] {
+            for a in names {
+                paths.push(PathBuf::from(format!("{root}{a}")));
+                for b in names {
+                    paths.push(PathBuf::from(format!("{root}{a}/{b}")));
+                    paths.push(PathBuf::from(format!("{root}{a}/{b}/a")));
+                }
+            }
+        }
+        for a in &paths {
+            for b in &paths {
+                assert_eq!(sort_key(a).cmp(&sort_key(b)), a.cmp(b), "{a:?} {b:?}");
+            }
+        }
+    }
 }

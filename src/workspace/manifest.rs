@@ -1142,6 +1142,22 @@ impl Target {
         Arc::make_mut(&mut self.inner).doc = doc;
         self
     }
+
+    /// This library without `cdylib` and `staticlib`, if it is a Rust library, too.
+    pub fn without_c_libraries(&self) -> Option<Target> {
+        let TargetKind::Lib(kinds) = self.kind() else {
+            return None;
+        };
+        let is_c = |kind: &CrateType| matches!(kind, CrateType::Cdylib | CrateType::Staticlib);
+        let (c, rust): (Vec<_>, Vec<_>) = kinds.iter().cloned().partition(is_c);
+        if c.is_empty() || !rust.iter().any(|kind| kind.is_linkable()) {
+            return None;
+        }
+        let mut target = self.clone();
+        target.set_kind(TargetKind::Lib(rust));
+        Some(target)
+    }
+
     pub fn set_kind(&mut self, kind: TargetKind) -> &mut Target {
         Arc::make_mut(&mut self.inner).kind = kind;
         self

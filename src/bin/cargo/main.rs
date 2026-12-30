@@ -14,8 +14,13 @@ mod commands;
 
 use crate::command_prelude::*;
 
+/// Cargo allocates mostly many small objects, and from one thread. With the allocator of the C
+/// library, that is a large part of a call that has nothing to build.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
-    let _guard = setup_logger();
+    let guard = setup_logger();
 
     let mut gctx = match GlobalContext::default() {
         Ok(gctx) => gctx,
@@ -55,9 +60,30 @@ fn main() {
 
     match result {
         Err(e) => cargo::exit_with_error(e, &mut *gctx.shell()),
+        // The guard writes the rest of the profile when it is dropped.
+        Ok(()) if guard.is_none() => leave(gctx),
         Ok(()) => {}
     }
 }
+
+/// Ends the process without freeing its memory first, or letting the allocator tidy up: the
+/// kernel takes everything back at once. Whatever has to be written is written by now, except
+/// for buffered output.
+#[cfg(unix)]
+fn leave(gctx: GlobalContext) {
+    use std::io::Write as _;
+    let written = {
+        let mut shell = gctx.shell();
+        shell.out().flush().is_ok() && shell.err().flush().is_ok()
+    };
+    if written && std::io::stdout().flush().is_ok() {
+        // SAFETY: no other thread's work is waited for at a normal end either.
+        unsafe { libc::_exit(0) }
+    }
+}
+
+#[cfg(not(unix))]
+fn leave(_: GlobalContext) {}
 
 fn setup_logger() -> Option<tracing_chrome::FlushGuard> {
     use tracing_subscriber::prelude::*;

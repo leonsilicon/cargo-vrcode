@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use tracing::debug;
 
-use super::{BuildContext, BuildRunner, CompileKind, FileFlavor, Layout};
+use super::{BuildContext, BuildRunner, CompileKind, FileFlavor, Layout, stable_ids};
+use crate::compiler::opt_in;
 use crate::compiler::trim_paths;
 use crate::compiler::{CompileMode, CompileTarget, CrateType, FileType, Unit};
 use crate::util::{self, CargoResult, OnceExt, StableHasher};
@@ -171,6 +172,9 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
         let mut metas = HashMap::default();
         for unit in &build_runner.bcx.roots {
             metadata_of(unit, build_runner, &mut metas);
+        }
+        if opt_in::stable_workspace_ids(build_runner.bcx.gctx) {
+            use_stable_ids(build_runner, &mut metas);
         }
         let outputs = metas
             .keys()
@@ -745,12 +749,76 @@ fn compute_metadata(
     build_runner: &BuildRunner<'_, '_>,
     metas: &mut HashMap<Unit, Metadata>,
 ) -> Metadata {
-    let bcx = &build_runner.bcx;
     let deps_metadata = build_runner
         .unit_deps(unit)
         .iter()
         .map(|dep| *metadata_of(&dep.unit, build_runner, metas))
         .collect::<Vec<_>>();
+    hash_metadata(unit, build_runner, &deps_metadata, None)
+}
+
+/// What goes into stable ids instead of the dependencies that are left out.
+struct StablePlan {
+    /// The features of dependencies often differ with tests. So `cargo check` and `cargo test`
+    /// do not overwrite each other's files all the time.
+    has_tests: bool,
+}
+
+/// Replaces the metadata of workspace members, for `-Zstable-workspace-ids`.
+///
+/// The new hashes do not depend on other members, only on dependencies from elsewhere. All other
+/// units keep theirs, also those that depend on a member.
+///
+/// Two units of a build can differ in nothing but the members below them. They keep the hashes
+/// that Cargo usually gives them, see [`stable_ids`]. Which one a dependency has is part of the
+/// fingerprint, see `DepFingerprint::new`.
+fn use_stable_ids(build_runner: &BuildRunner<'_, '_>, metas: &mut HashMap<Unit, Metadata>) {
+    let bcx = build_runner.bcx;
+    let is_member = |unit: &Unit| bcx.ws.is_member(&unit.pkg) && !unit.is_std;
+    let ids = |metadata: &Metadata| (metadata.unit_id, metadata.c_metadata);
+    let plan = StablePlan {
+        has_tests: bcx.unit_graph.keys().any(|unit| unit.mode.is_any_test()),
+    };
+
+    let mut others = Vec::new();
+    let mut members = Vec::new();
+    for (unit, full) in metas.iter() {
+        if !is_member(unit) {
+            others.push(ids(full));
+            continue;
+        }
+        let deps_metadata = build_runner
+            .unit_deps(unit)
+            .iter()
+            .filter(|dep| !is_member(&dep.unit))
+            .map(|dep| metas[&dep.unit])
+            .collect::<Vec<_>>();
+        let stable = hash_metadata(unit, build_runner, &deps_metadata, Some(&plan));
+        members.push((unit.clone(), stable, ids(full)));
+    }
+
+    let stable = Vec::from_iter(members.iter().map(|(_, stable, _)| ids(stable)));
+    let full = Vec::from_iter(members.iter().map(|(_, _, full)| *full));
+    let unique = stable_ids::unique(&others, &stable, &full);
+    for ((unit, stable, _), unique) in members.into_iter().zip(unique) {
+        if unique {
+            metas.insert(unit, stable);
+        } else {
+            debug!("no stable id for {unit:?}: another unit has the same");
+        }
+    }
+}
+
+/// Hashes everything about a [`Unit`] that decides about its [`Metadata`].
+///
+/// With a `stable` plan, `deps_metadata` is not complete, see [`use_stable_ids`].
+fn hash_metadata(
+    unit: &Unit,
+    build_runner: &BuildRunner<'_, '_>,
+    deps_metadata: &[Metadata],
+    stable: Option<&StablePlan>,
+) -> Metadata {
+    let bcx = &build_runner.bcx;
     let c_extra_filename = use_extra_filename(bcx, unit);
     let pkg_dir = use_pkg_dir(bcx, unit);
 
@@ -844,6 +912,12 @@ fn compute_metadata(
                 .links_overrides
                 != unit.links_overrides;
         target_configs_are_different.hash(&mut shared_hasher);
+    }
+
+    // Without `-Zstable-workspace-ids`, nothing may be hashed here: the ids stay those of Cargo.
+    if let Some(StablePlan { has_tests }) = stable {
+        "stable-workspace-ids".hash(&mut shared_hasher);
+        has_tests.hash(&mut shared_hasher);
     }
 
     let mut c_metadata_hasher = shared_hasher.clone();

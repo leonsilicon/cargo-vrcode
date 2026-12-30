@@ -420,10 +420,10 @@ use super::Unit;
 use super::UnitIndex;
 use super::Work;
 use super::custom_build::BuildDeps;
+use super::opt_in;
 
 pub use self::dep_info::Checksum;
 pub use self::dep_info::parse_dep_info;
-pub use self::dep_info::parse_rustc_dep_info;
 pub use self::dep_info::translate_dep_info;
 pub use self::dirty_reason::DirtyReason;
 pub use self::rustdoc::RustdocFingerprint;
@@ -1450,11 +1450,23 @@ impl DepFingerprint {
         // names (sort of for this same reason), so if the package source is a
         // `path` then we just hash the name, but otherwise we hash the full
         // id as it won't change when the directory is renamed.
-        let pkg_id = if dep.unit.pkg.package_id().source_id().is_path() {
+        let mut pkg_id = if dep.unit.pkg.package_id().source_id().is_path() {
             util::hash_u64(dep.unit.pkg.package_id().name())
         } else {
             util::hash_u64(dep.unit.pkg.package_id())
         };
+
+        // Usually the directory of a unit changes with the ids of its dependencies. With stable
+        // ids it does not, so the fingerprint has to say which of them the unit was built with:
+        // one with another `-C metadata` is another crate for rustc, even if all else is equal.
+        let bcx = build_runner.bcx;
+        if opt_in::stable_workspace_ids(bcx.gctx)
+            && bcx.ws.is_member(&dep.unit.pkg)
+            && !dep.unit.is_std
+        {
+            let metadata = build_runner.files().metadata(&dep.unit);
+            pkg_id = util::hash_u64((pkg_id, metadata.unit_id(), metadata.c_metadata()));
+        }
 
         Ok(DepFingerprint {
             pkg_id,

@@ -100,6 +100,9 @@ Each new feature described below should explain how to use it.
     * [fine-grain-locking](#fine-grain-locking) --- Use fine grain locking instead of locking the entire build cache
     * [json-target-spec](#json-target-spec) --- Allows the use of `.json` custom target specs.
     * [hint-msrv](#hint-msrv) --- Allows Cargo to set `-Zhint-msrv`
+    * [stable-workspace-ids](#stable-workspace-ids) --- Keeps the metadata hash of a workspace member when only other members change.
+    * [rust-deps-only](#rust-deps-only) --- Does not build the C libraries of dependencies that are Rust libraries, too.
+    * [critical-path](#critical-path) --- Starts the units first that the rest of the build waits for longest.
 * rustdoc
     * [rustdoc-map](#rustdoc-map) --- Provides mappings for documentation to link to external sites like [docs.rs](https://docs.rs/).
     * [scrape-examples](#scrape-examples) --- Shows examples within documentation.
@@ -2061,6 +2064,82 @@ option:
 ```toml
 [unstable]
 hint-msrv = true
+```
+
+## stable-workspace-ids
+* Tracking Issue: None, only in this fork
+
+Cargo gives each unit a hash for `-C metadata`, `-C extra-filename` and its
+directory. It depends on the hashes of all dependencies. So when a crate at the
+bottom of a large workspace gets another feature or dependency, all crates above
+it get another hash, and nothing that is cached by the arguments of rustc can be
+used again, even where the result would be the same.
+
+With `-Z stable-workspace-ids`, or `CARGO_VRCODE_STABLE_IDS=1` in the
+environment, the hash of a workspace member leaves out the hashes of the other
+workspace members that it depends on. It still depends on:
+
+* the package itself, its features, profile, target and crate types,
+* its dependencies from outside of the workspace, which includes path
+  dependencies that are not members,
+* whether the build has tests, because dependencies often have other features
+  with them.
+
+If two units of one build would get the same hash this way, for example because a
+member is a normal and a build dependency and a crate below it has other features
+in each case, these units keep Cargo's usual hash. All other units have it anyway.
+
+Whether something has to be built again does not depend on this hash, but on the
+fingerprint, which has everything as before. But a member that is built in turn
+with other features in the crates below it now has one place for the results
+instead of two, and is built again each time.
+
+```toml
+# .cargo/config.toml
+[unstable]
+stable-workspace-ids = true
+```
+
+## rust-deps-only
+* Tracking Issue: None, only in this fork
+
+Some crates are Rust and C libraries at once (`crate-type = ["lib", "cdylib",
+"staticlib"]`). Cargo also builds the C libraries if such a crate is only a
+dependency, although nothing uses them. That takes time, needs a linker for the
+target, and the crates that depend on it cannot start before all is finished.
+
+With `-Z rust-deps-only`, or `CARGO_VRCODE_RUST_DEPS_ONLY=1` in the environment,
+Cargo leaves out the `cdylib` and `staticlib` of a dependency from a registry or
+a Git repository that is a Rust library, too. They are still built if the
+package is requested itself, for example with `-p`, and for
+[artifact dependencies](#artifact-dependencies). Workspace members and path
+dependencies always have all their crate types.
+
+```toml
+# .cargo/config.toml
+[unstable]
+rust-deps-only = true
+```
+
+## critical-path
+* Tracking Issue: None, only in this fork
+
+Without this flag, Cargo starts the unit first that the most other units depend
+on. A build script that compiles a large C library for a single crate then comes
+late, and the whole build can end up waiting for it.
+
+With `-Z critical-path`, Cargo starts the unit first from which the longest path
+leads to the end of the build. It remembers how long units took in earlier
+builds, in the file `.unit-times` in Cargo's home directory, by the name, version
+and kind of a unit. So the times also help after `cargo clean`, in another
+checkout, and in other projects with the same dependencies. For units without a
+time it guesses. The times only change the order in which units start. The file
+can be deleted at any time.
+
+```toml
+# .cargo/config.toml
+[unstable]
+critical-path = true
 ```
 
 ## builtin-dependencies
