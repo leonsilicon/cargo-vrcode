@@ -1,0 +1,35 @@
+# Runs all of Cargo's own tests with -Zstable-workspace-ids and -Zrust-deps-only turned on, by hand:
+# gh workflow run opt-in.yml
+# Some tests expect what these change (such as crates shared by `cargo build` and `cargo test`), so read the failures.
+name: opt-in
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+env:
+  TOOLCHAIN: nightly-2026-10-01
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  testsuite:
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ci/install-test-toolchains.sh
+      - name: Turn them on for every Cargo that a test starts
+        run: |
+          file=crates/cargo-test-support/src/lib.rs
+          sed -i '' 's/^            \.env("HOME", paths::home())$/&.env("CARGO_VRCODE_STABLE_IDS", "1").env("CARGO_VRCODE_RUST_DEPS_ONLY", "1")/' "$file"
+          grep -q CARGO_VRCODE_STABLE_IDS "$file"
+      - run: ci/testsuite-part.sh ${{ matrix.part }} 3

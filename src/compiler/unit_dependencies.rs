@@ -22,6 +22,7 @@ use tracing::trace;
 use crate::CargoResult;
 use crate::compiler::UserIntent;
 use crate::compiler::artifact::match_artifacts_kind_with_targets;
+use crate::compiler::opt_in;
 use crate::compiler::unit_graph::{UnitDep, UnitGraph};
 use crate::compiler::{CompileKind, CompileMode, CrateType, RustcTargetData, Unit, UnitInterner};
 use crate::ops::resolve_all_features;
