@@ -1,33 +1,115 @@
-# Publish Cargo to crates.io whenever a new tag is pushed. Tags are pushed by
-# the Rust release process (https://github.com/rust-lang/promote-release),
-# which will cause this workflow to run.
+# Builds this fork of Cargo for Macs with Apple silicon, runs Cargo's tests, and publishes it for a tag:
+# git tag v0.1.0-nightly-2026-10-01 && git push origin v0.1.0-nightly-2026-10-01
+name: release
 
-name: Release
 on:
   push:
-    tags:
-      - "0.*"
+    branches: [main]
+    tags: ["v*"]
 
-# Prevent multiple releases from starting at the same time.
+permissions:
+  contents: read
+
 concurrency:
-  group: release
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  ARCHIVE: cargo-vrcode-aarch64-apple-darwin.tar.gz
+  # The toolchain whose Cargo this fork replaces.
+  TOOLCHAIN: nightly-2026-10-01
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  crates-io:
-    name: Publish on crates.io
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      # As in the official builds, so that the version is that of the toolchain. The commit is ours.
+      CFG_RELEASE: 1.101.0-nightly
+      CFG_RELEASE_CHANNEL: nightly
+      CFG_VER_DESCRIPTION: cargo-vrcode
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$TOOLCHAIN" --profile minimal --no-self-update && rustup default "$TOOLCHAIN"
+      # The features of the official builds: no libraries of the runner.
+      - run: cargo build --locked --release --bin cargo --features all-static
+      - name: Pack
+        run: |
+          strip -x target/release/cargo
+          codesign --force --sign - target/release/cargo
+          tar -czf "$ARCHIVE" -C target/release cargo
+          shasum -a 256 "$ARCHIVE" | tee "$ARCHIVE.sha256"
+      - name: Try the packed program
+        run: ci/try-packed-cargo.sh "$ARCHIVE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cargo
+          path: cargo-vrcode-aarch64-apple-darwin.tar.gz*
+
+  # The tests of the changed parts, and what else is quick.
+  test:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ci/install-test-toolchains.sh
+      - run: cargo fmt --all --check
+      - run: cargo test --locked -p cargo --lib
+      - run: cargo test --locked -p cargo-util
+        if: ${{ !cancelled() }}
+      - run: cargo test --locked -p cargo --test testsuite -- stable_workspace_ids:: rust_deps_only:: critical_path:: unit_graph:: z_help
+        if: ${{ !cancelled() }}
+
+  # All of Cargo's own tests, in parts.
+  testsuite:
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ci/install-test-toolchains.sh
+      - run: ci/testsuite-part.sh ${{ matrix.part }} 3
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, test, testsuite]
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-
-    # Gain access to the crates.io publishing token.
-    environment:
-      name: release
-
+      contents: write
+      id-token: write
+      attestations: write
     steps:
-      - name: Checkout the source code
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
-
-      - name: Publish Cargo to crates.io
-        run: ./publish.py
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: cargo
+      - run: sha256sum --check "$ARCHIVE.sha256"
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: ${{ env.ARCHIVE }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$ARCHIVE" "$ARCHIVE.sha256" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "cargo-vrcode $GITHUB_REF_NAME" \
+            --notes "Cargo of \`$TOOLCHAIN\` with the changes in the README, for Macs with Apple silicon."

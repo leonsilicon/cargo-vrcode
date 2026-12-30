@@ -1,3 +1,43 @@
+# cargo-vrcode
+
+An unofficial build of [Cargo](https://github.com/rust-lang/cargo) for large workspaces whose compiled crates are cached by
+the arguments of rustc. It is Cargo of `nightly-2026-10-01` (`f3865b2a4`) with a few changes, and replaces only the program
+`cargo` of that toolchain. It is not maintained or endorsed by the Rust project: please don't report its problems there.
+
+[Releases](https://github.com/leonsilicon/cargo-vrcode/releases) have `cargo-vrcode-aarch64-apple-darwin.tar.gz` for Macs
+with Apple silicon, with its SHA-256 and a build provenance (`gh attestation verify <archive> --repo leonsilicon/cargo-vrcode`).
+
+## Only if asked for
+
+Without these, what Cargo builds and all hashes are the same as in the original.
+
+| Flag | Variable | What it does |
+| --- | --- | --- |
+| `-Zstable-workspace-ids` | `CARGO_VRCODE_STABLE_IDS=1` | [`-C metadata` and `-C extra-filename` of a workspace member don't change with other members.](doc/book/src/reference/unstable.md#stable-workspace-ids) |
+| `-Zrust-deps-only` | `CARGO_VRCODE_RUST_DEPS_ONLY=1` | [Dependencies that are Rust and C libraries are only built as Rust libraries.](doc/book/src/reference/unstable.md#rust-deps-only) |
+| `-Zcritical-path` | | [What the rest of the build waits for longest starts first, by the times of earlier builds.](doc/book/src/reference/unstable.md#critical-path) |
+
+Flags can also be set in the `[unstable]` table of `.cargo/config.toml`.
+
+## Always
+
+- The program uses mimalloc, and is built with fat LTO and one codegen unit.
+- On Unix, it ends without freeing its memory first.
+- On Unix, when it replaces a program of more than 10 MB, another thread waits for the kernel to delete the old one.
+- On Unix, it resolves the directories of source files once instead of once for each file.
+- It sorts the files in `.d` files faster, and doesn't write such a file again if nothing has changed.
+
+## Maintenance
+
+`main` has the commits of rust-lang/cargo up to that of the toolchain, and then ours. Everything is built and tested by
+[the workflow `release`](.github/workflows/release.yml), which publishes a release for each tag `v*`. For a new toolchain,
+rebase onto its commit (`cargo +nightly-<date> -vV`), and change `TOOLCHAIN`, `CFG_RELEASE` and this file.
+
+Most changes besides the stable ids come from [rustc-brr](https://github.com/eisbaw/rustc-brr) by Mark Ruvald Pedersen
+([MIT](LICENSE-RUSTC-BRR)).
+
+What follows is Cargo's own README.
+
 # Cargo
 
 Cargo downloads your Rust project’s dependencies and compiles your project.
