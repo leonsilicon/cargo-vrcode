@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -70,7 +71,7 @@ jobs:
       - run: cargo test --locked -p cargo --lib
       - run: cargo test --locked -p cargo-util
         if: ${{ !cancelled() }}
-      - run: cargo test --locked -p cargo --test testsuite -- stable_workspace_ids:: rust_deps_only:: critical_path:: unit_graph:: z_help
+      - run: "cargo test --locked -p cargo --test testsuite -- stable_workspace_ids:: rust_deps_only:: critical_path:: unit_graph:: z_help"
         if: ${{ !cancelled() }}
 
   # All of Cargo's own tests, in parts.
